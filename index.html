@@ -1,0 +1,270 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+    <title>Mobile Gesture Particles</title>
+    <style>
+        body { margin: 0; overflow: hidden; background-color: #000; font-family: sans-serif; touch-action: none; }
+        canvas { display: block; }
+        #video-container {
+            position: absolute;
+            top: 10px;
+            left: 10px;
+            width: 100px; /* Smaller preview for mobile */
+            height: 133px;
+            z-index: 10;
+            border: 1px solid rgba(255, 255, 255, 0.3);
+            border-radius: 8px;
+            overflow: hidden;
+            opacity: 0.6;
+            pointer-events: none; /* Let touches pass through */
+        }
+        video {
+            width: 100%;
+            height: 100%;
+            object-fit: cover;
+            transform: scaleX(-1);
+        }
+        #ui {
+            position: absolute;
+            bottom: 20px;
+            left: 20px;
+            right: 20px;
+            color: white;
+            background: rgba(0, 0, 0, 0.5);
+            padding: 15px;
+            border-radius: 12px;
+            pointer-events: none;
+            user-select: none;
+            text-align: center;
+        }
+        h1 { margin: 0 0 5px 0; font-size: 1rem; }
+        p { margin: 3px 0; font-size: 0.8rem; color: #ccc; }
+        .highlight { color: #00ffcc; font-weight: bold; }
+    </style>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/control_utils/control_utils.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/drawing_utils/drawing_utils.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js" crossorigin="anonymous"></script>
+</head>
+<body>
+
+    <div id="video-container">
+        <video id="input-video" playsinline webkit-playsinline muted></video>
+    </div>
+
+    <div id="ui">
+        <p>Current: <span id="shape-name" class="highlight">Sphere</span></p>
+        <p>☝️ Index: Move | 👌 Pinch: Color | ✊ Fist: Switch</p>
+    </div>
+
+<script>
+    // --- Mobile Config ---
+    const PARTICLE_COUNT = 6000; // Reduced for Mobile
+    const PARTICLE_SIZE = 0.12;  // Slightly larger to see better
+    const SMOOTHING = 0.1;
+
+    let currentShapeIndex = 0;
+    let isPinching = false;
+    let isFist = false;
+    let fistTriggered = false;
+    
+    let targetPositions = new Float32Array(PARTICLE_COUNT * 3);
+    let colors = new Float32Array(PARTICLE_COUNT * 3);
+    
+    let handX = 0.5;
+    let handY = 0.5;
+    
+    let scene, camera, renderer, particleSystem, geometry;
+    let time = 0;
+
+    // Shapes
+    const shapes = [
+        { name: "Sphere", gen: (i) => {
+            const theta = Math.random() * Math.PI * 2;
+            const phi = Math.acos((Math.random() * 2) - 1);
+            const r = 4 + Math.random() * 0.5;
+            return [r * Math.sin(phi) * Math.cos(theta), r * Math.sin(phi) * Math.sin(theta), r * Math.cos(phi)];
+        }},
+        { name: "Heart", gen: (i) => {
+            let t = Math.random() * Math.PI * 2;
+            const x = 16 * Math.pow(Math.sin(t), 3);
+            const y = 13 * Math.cos(t) - 5 * Math.cos(2*t) - 2 * Math.cos(3*t) - Math.cos(4*t);
+            const z = (Math.random() - 0.5) * 4;
+            const s = 0.25;
+            return [x * s, y * s, z];
+        }},
+        { name: "Saturn", gen: (i) => {
+            if (i < PARTICLE_COUNT * 0.4) {
+                const theta = Math.random() * Math.PI * 2;
+                const phi = Math.acos((Math.random() * 2) - 1);
+                const r = 2.5;
+                return [r * Math.sin(phi) * Math.cos(theta), r * Math.sin(phi) * Math.sin(theta), r * Math.cos(phi)];
+            } else {
+                const angle = Math.random() * Math.PI * 2;
+                const r = 4 + Math.random() * 3;
+                return [Math.cos(angle) * r, (Math.random()-0.5)*0.2, Math.sin(angle) * r];
+            }
+        }}
+    ];
+
+    function initThree() {
+        scene = new THREE.Scene();
+        scene.fog = new THREE.FogExp2(0x000000, 0.03);
+
+        camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 100);
+        camera.position.z = 14; // Further back for mobile screen
+
+        renderer = new THREE.WebGLRenderer({ antialias: false, alpha: true }); // No antialias for speed
+        renderer.setPixelRatio(window.devicePixelRatio > 2 ? 2 : window.devicePixelRatio); // Cap pixel ratio
+        renderer.setSize(window.innerWidth, window.innerHeight);
+        document.body.appendChild(renderer.domElement);
+
+        geometry = new THREE.BufferGeometry();
+        const positions = new Float32Array(PARTICLE_COUNT * 3);
+        
+        for(let i=0; i<PARTICLE_COUNT; i++) {
+            positions[i*3] = (Math.random() - 0.5) * 20;
+            positions[i*3+1] = (Math.random() - 0.5) * 20;
+            positions[i*3+2] = (Math.random() - 0.5) * 20;
+            colors[i*3] = 0.5; colors[i*3+1] = 0.8; colors[i*3+2] = 1.0;
+        }
+
+        geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+        geometry.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+
+        const material = new THREE.PointsMaterial({
+            size: PARTICLE_SIZE,
+            vertexColors: true,
+            blending: THREE.AdditiveBlending,
+            depthWrite: false,
+            transparent: true,
+            opacity: 0.8
+        });
+
+        particleSystem = new THREE.Points(geometry, material);
+        scene.add(particleSystem);
+        calculateTargetShape();
+        
+        window.addEventListener('resize', () => {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+        });
+        
+        animate();
+    }
+
+    function calculateTargetShape() {
+        const shapeGen = shapes[currentShapeIndex].gen;
+        document.getElementById('shape-name').innerText = shapes[currentShapeIndex].name;
+        for (let i = 0; i < PARTICLE_COUNT; i++) {
+            const pos = shapeGen(i);
+            targetPositions[i * 3] = pos[0];
+            targetPositions[i * 3 + 1] = pos[1];
+            targetPositions[i * 3 + 2] = pos[2];
+        }
+    }
+
+    // MediaPipe Logic
+    const videoElement = document.getElementById('input-video');
+
+    function onResults(results) {
+        if (results.multiHandLandmarks && results.multiHandLandmarks.length > 0) {
+            const landmarks = results.multiHandLandmarks[0];
+            handX = 1.0 - landmarks[8].x; 
+            handY = landmarks[8].y;
+
+            const thumbTip = landmarks[4];
+            const indexTip = landmarks[8];
+            const distance = Math.hypot(thumbTip.x - indexTip.x, thumbTip.y - indexTip.y);
+            isPinching = distance < 0.05;
+
+            // Simple Fist Check
+            const indexTipY = landmarks[8].y;
+            const indexPipY = landmarks[6].y;
+            const middleTipY = landmarks[12].y;
+            const middlePipY = landmarks[10].y;
+            const isClosed = (indexTipY > indexPipY) && (middleTipY > middlePipY);
+            
+            if (isClosed) {
+                if (!isFist && !fistTriggered) {
+                    isFist = true;
+                    fistTriggered = true;
+                    currentShapeIndex = (currentShapeIndex + 1) % shapes.length;
+                    calculateTargetShape();
+                    setTimeout(() => { fistTriggered = false; }, 1000); 
+                }
+            } else {
+                isFist = false;
+            }
+        }
+    }
+
+    const hands = new Hands({locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${file}`});
+    
+    // Lite model is faster for mobile
+    hands.setOptions({
+        maxNumHands: 1,
+        modelComplexity: 0, 
+        minDetectionConfidence: 0.5,
+        minTrackingConfidence: 0.5
+    });
+
+    hands.onResults(onResults);
+
+    const cameraUtils = new Camera(videoElement, {
+        onFrame: async () => { await hands.send({image: videoElement}); },
+        facingMode: "user", // Ensure front camera
+        width: 320,
+        height: 240
+    });
+    cameraUtils.start();
+
+    function animate() {
+        requestAnimationFrame(animate);
+        time += 0.02;
+
+        const posAttr = geometry.attributes.position.array;
+        const colAttr = geometry.attributes.color.array;
+
+        // Mobile: Amplify movement slightly as screen is small
+        particleSystem.rotation.y += 0.003;
+        particleSystem.rotation.x = (handY - 0.5) * 1.5; 
+        particleSystem.rotation.y += (handX - 0.5) * 0.2;
+
+        const expansion = isPinching ? 2.2 : 1.0;
+
+        for (let i = 0; i < PARTICLE_COUNT; i++) {
+            const i3 = i * 3;
+            let tx = targetPositions[i3] * expansion;
+            let ty = targetPositions[i3 + 1] * expansion;
+            let tz = targetPositions[i3 + 2] * expansion;
+
+            tx += Math.sin(time + i) * 0.05;
+            ty += Math.cos(time + i * 0.5) * 0.05;
+
+            posAttr[i3] += (tx - posAttr[i3]) * SMOOTHING;
+            posAttr[i3+1] += (ty - posAttr[i3+1]) * SMOOTHING;
+            posAttr[i3+2] += (tz - posAttr[i3+2]) * SMOOTHING;
+
+            if (isPinching) {
+                colAttr[i3] = 1.0; colAttr[i3+1] = 0.2; colAttr[i3+2] = 0.0;
+            } else {
+                colAttr[i3] = 0.2 + Math.sin(time + i * 0.001) * 0.2; 
+                colAttr[i3+1] = 0.5 + Math.cos(time + i * 0.001) * 0.4;
+                colAttr[i3+2] = 0.9;
+            }
+        }
+
+        geometry.attributes.position.needsUpdate = true;
+        geometry.attributes.color.needsUpdate = true;
+        renderer.render(scene, camera);
+    }
+
+    initThree();
+</script>
+</body>
+</html>
